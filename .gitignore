@@ -1,0 +1,4 @@
+.glyphix-work/
+dist/
+node_modules/
+src/client-id.js

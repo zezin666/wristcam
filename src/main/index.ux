@@ -1,0 +1,537 @@
+<template>
+  <div class="screen">
+    <div if="offline" class="space"></div>
+    <div if="roomy" class="inset"></div>
+    <p class="brand">{{brand}}</p>
+    <p if="showTitle" class="title">{{status}}</p>
+    <p if="timing" class="clock">{{duration}}</p>
+    <p class="hint" onclick="moreDetail">{{hint}}</p>
+    <p if="offline" class="action" onclick="search">{{button}}</p>
+    <p if="offline" class="more" onclick="next">{{secondary}}</p>
+    <p if="showVideo" class="record" onclick="video">{{videoLabel}}</p>
+    <p if="showAux" class="photo" onclick="auxiliary">{{auxLabel}}</p>
+    <p if="unknownMode" class="key" onclick="refreshMode">刷新模式</p>
+    <p if="pauseVisible" class="mode" onclick="togglePause">{{pauseLabel}}</p>
+    <p if="canSelect" class="mode" onclick="openModes">{{modeLabel}}</p>
+    <p if="choosing" class="key" onclick="normalVideo">普通录像</p>
+    <p if="choosing" class="key" onclick="normalPhoto">普通拍照</p>
+    <p if="choosing" class="key" onclick="timelapse">延时录像</p>
+    <p if="choosing" class="key" onclick="loopVideo">循环录像</p>
+    <p if="choosing" class="key" onclick="pureVideo">纯净夜景</p>
+    <p if="tools" class="key" onclick="power">查询电量</p>
+    <p if="tools" class="key" onclick="query">查询状态</p>
+    <p if="tools" class="key" onclick="authorize">请求授权</p>
+    <p if="tools" class="key" onclick="testPulse">测试震动</p>
+    <p if="tools" class="exit" onclick="disconnect">断开连接</p>
+    <p if="online" class="more" onclick="toggleTools">{{menu}}</p>
+  </div>
+</template>
+
+<style>
+  .screen { width: 464px; height: 464px; background-color: #03080c; }
+  p { text-align: center; color: #ffffff; }
+  .space { height: 60px; }
+  .inset { height: 30px; }
+  .brand { margin-top: 34px; font-size: 21px; color: #69dfcf; height: 28px; line-height: 28px; }
+  .title { font-size: 30px; height: 40px; line-height: 40px; }
+  .clock { font-size: 34px; height: 44px; line-height: 44px; color: #ff747a; }
+  .hint { font-size: 20px; color: #b9c7da; height: 30px; line-height: 30px; }
+  .record { margin-left: 82px; width: 300px; height: 76px; line-height: 76px; border-radius: 38px; font-size: 30px; margin-top: 12px; background-color: #ce3042; }
+  .mode { margin-left: 82px; width: 300px; height: 56px; line-height: 56px; border-radius: 28px; font-size: 25px; margin-top: 8px; background-color: #263748; }
+  .photo { margin-left: 82px; width: 300px; height: 64px; line-height: 64px; border-radius: 32px; font-size: 27px; margin-top: 8px; background-color: #69dfcf; color: #08121a; }
+  .key { margin-left: 94px; width: 276px; height: 46px; line-height: 46px; border-radius: 23px; font-size: 23px; margin-top: 4px; background-color: #203243; }
+  .exit { font-size: 22px; color: #ff9da4; height: 42px; line-height: 42px; width: 220px; margin-left: 122px; }
+  .more { font-size: 22px; color: #c4d3e2; height: 44px; line-height: 44px; width: 220px; margin-left: 122px; }
+  .action { font-size: 28px; color: #08121a; background-color: #69dfcf; border-radius: 36px; width: 260px; margin-left: 102px; height: 72px; line-height: 72px; margin-top: 24px; }
+</style>
+
+<script>
+  import ble from '@system.bluetooth.ble'
+  import file from '@system.file'
+  import vibrator from '@system.vibrator'
+  import { recordingClock, loadCamera, remember } from '../dashboard.js'
+  import { scan } from '../scan.js'
+  import { openLink } from '../probe.js'
+  import { remote } from '../remote.js'
+  import { captureLabel, recording, canPause } from '../protocol.js'
+  import { clientId } from '../client-id.js'
+
+  let session
+  let generation = 0
+  let finish
+  let cameras = []
+  let index = 0
+  let detail = ''
+  let offset = 0
+  let tick
+  let calibration
+  let restored = false
+  let verify
+  const clock = recordingClock()
+
+  async function pulse(mode) {
+    try {
+      const result = await vibrator.vibrate({ mode })
+      if (result === false || (typeof result === 'number' && result !== 0)) return '返回 ' + result
+      return result == null ? '接口无返回值' : '接口已响应'
+    } catch (error) {
+      const message = String((error && error.message) || error)
+      console.error('vibrate: ' + message)
+      return '震动异常 ' + message
+    }
+  }
+  export default {
+    data: {
+      brand: 'WristCam 0.5.5',
+      cameraMode: '',
+      showVideo: false,
+      showAux: false,
+      unknownMode: false,
+      paused: false,
+      pauseVisible: false,
+      pauseLabel: '暂停录像',
+      checkingPause: false,
+      roomy: false,
+      videoLabel: '开始录像',
+      auxLabel: '拍照',
+      timing: false,
+      showTitle: true,
+      duration: '',
+      choosing: false,
+      canSelect: false,
+      modeLabel: '拍摄模式',
+      awaitingStart: false,
+      capture: -1,
+      menu: '更多功能',
+      shooting: false,
+      tools: false,
+      online: false,
+      offline: true,
+      powerText: '--%',
+      stateText: '状态未知',
+      status: 'Ace Pro',
+      hint: '请开启相机并靠近手表',
+      button: '扫描相机',
+      secondary: '',
+      busy: false,
+      hidden: false
+    },
+    onShow() {
+      this.hidden = false
+      if (!restored) {
+        restored = true
+        const token = generation
+        loadCamera(file).then(saved => {
+          if (!saved || token !== generation || this.busy || cameras.length) return
+          cameras = [saved]
+          index = 0
+          this.selectCamera()
+          this.status = '上次连接'
+        })
+      }
+      if (this.online && session) {
+        this.update('mode', null)
+        this.scheduleClock(2000)
+        this.sync()
+      }
+    },
+    onDestroy() {
+      generation++
+      clearTimeout(calibration)
+      clearTimeout(tick)
+      clearTimeout(verify)
+      restored = false
+      cameras = []
+      clock.set(null)
+      if (session) session.close().catch(error => console.error(String(error)))
+      session = null
+    },
+    onHide() {
+      this.hidden = true
+      clearTimeout(calibration)
+      clearTimeout(tick)
+      clearTimeout(verify)
+      if (session) session.autoBattery(false)
+      if (finish) finish()
+    },
+    next() {
+      if (this.busy || !cameras.length) return
+      index++
+      if (index >= cameras.length) {
+        cameras = []
+        this.secondary = ''
+        this.search()
+      } else this.selectCamera()
+    },
+    selectCamera() {
+      detail = ''
+      this.status = '相机 ' + (index + 1) + ' / ' + cameras.length
+      this.hint = cameras[index].deviceName.slice(0, 22)
+      this.button = '连接相机'
+      this.secondary = index + 1 < cameras.length ? '下一台' : '重新扫描'
+    },
+    moreDetail() {
+      if (!detail || this.busy) return
+      const pages = Math.ceil(detail.length / 16)
+      this.hint = detail.slice(offset * 16, offset * 16 + 16)
+      if (pages > 1) this.hint += ' ' + (offset + 1) + '/' + pages
+      offset = (offset + 1) % pages
+    },
+    toggleTools() {
+      if (!session || this.busy) return
+      if (this.choosing) {
+        this.backToCamera()
+        this.hint = '已连接'
+        return
+      }
+      this.tools = !this.tools
+      this.shooting = !this.tools
+      this.menu = this.tools ? '返回拍摄' : '更多功能'
+      if (this.status === '短震动测试') {
+        detail = ''
+        this.status = 'Ace Pro'
+        this.hint = '已连接'
+      }
+      this.drawClock()
+    },
+    backToCamera() {
+      this.choosing = false
+      this.shooting = true
+      this.tools = false
+      this.menu = '更多功能'
+      this.status = 'Ace Pro'
+      detail = ''
+      this.drawClock()
+    },
+    openModes() {
+      if (!session || this.busy || !this.canSelect) return
+      this.choosing = true
+      this.shooting = false
+      this.menu = '返回拍摄'
+      this.status = '拍摄模式'
+      this.hint = '选择模式，不触发拍摄'
+      detail = ''
+      this.drawClock()
+      session.syncMode()
+    },
+    normalVideo() { return this.choose('普通录像') },
+    normalPhoto() { return this.choose('普通拍照') },
+    timelapse() { return this.choose('延时录像') },
+    loopVideo() { return this.choose('循环录像') },
+    pureVideo() { return this.choose('纯净夜景') },
+    async choose(name) {
+      if (!session || !this.choosing || this.busy || recording(this.capture)) return
+      const current = session
+      this.busy = true
+      detail = ''
+      this.hint = '正在切换 · ' + name
+      try {
+        const confirmed = await current.setMode(name)
+        if (session !== current || !this.choosing) return
+        if (confirmed) {
+          this.update('mode', name)
+          this.backToCamera()
+          this.hint = '已切换 · ' + name
+        } else this.hint = '未确认切换，请查看相机'
+      } catch (error) {
+        if (session === current && this.choosing) this.failure('模式未确认', error)
+      } finally {
+        if (session === current) this.busy = false
+      }
+    },
+    async testPulse() {
+      if (this.busy || !this.tools) return
+      const current = session
+      const message = await pulse('short')
+      if (current !== session || !this.tools || this.busy) return
+      this.status = '短震动测试'
+      detail = message
+      offset = 0
+      this.moreDetail()
+    },
+    scheduleClock(delay) {
+      clearTimeout(calibration)
+      if (!session || this.hidden || !recording(this.capture)) return
+      const current = session
+      calibration = setTimeout(() => {
+        if (session !== current || this.hidden || !recording(this.capture)) return
+        if (this.busy) return this.scheduleClock(1000)
+        current.syncTime()
+        if (!this.paused) this.scheduleClock(10000)
+      }, delay)
+    },
+    drawClock() {
+      clearTimeout(tick)
+      const active = recording(this.capture)
+      this.canSelect = this.shooting && !active && !this.awaitingStart
+      this.pauseVisible = this.shooting && canPause(this.capture)
+      const photoMode = this.cameraMode === '普通拍照' || this.cameraMode === '照片'
+      this.unknownMode = this.canSelect && !this.cameraMode
+      this.showVideo = this.shooting && !this.unknownMode && (!this.canSelect || !photoMode)
+      this.showAux = this.shooting && !this.unknownMode && (!this.canSelect || photoMode)
+      this.roomy = this.shooting && !this.pauseVisible
+      this.timing = this.shooting && active
+      this.videoLabel = active || this.awaitingStart ? '停止录像' : '开始录像'
+      this.auxLabel = this.paused ? '查询状态' : active ? '精彩标记' : this.awaitingStart ? '查询状态' : '拍照'
+      this.showTitle = !this.timing
+      if (!this.timing || this.hidden) return
+      const now = Date.now()
+      this.duration = clock.display(now)
+      if (!this.paused) tick = setTimeout(() => this.drawClock(), clock.nextTick(now))
+    },
+    refreshMode() {
+      if (session && !this.busy) return session.syncMode()
+    },
+    async sync() {
+      const current = session
+      if (!current || this.hidden) return
+      await current.syncState()
+      if (session !== current || this.hidden) return
+      await current.syncMode()
+      if (session === current && !this.hidden) current.autoBattery(true)
+    },
+    reset() {
+      generation++
+      session = null
+      this.online = false
+      this.offline = true
+      clearTimeout(calibration)
+      this.brand = 'WristCam 0.5.5'
+      this.paused = false
+      this.checkingPause = false
+      this.pauseLabel = '暂停录像'
+      clock.set(null)
+      clearTimeout(verify)
+      this.modeLabel = '拍摄模式'
+      this.cameraMode = ''
+      this.choosing = false
+      this.awaitingStart = false
+      this.capture = -1
+      this.videoLabel = '开始录像'
+      this.auxLabel = '拍照'
+      this.shooting = false
+      this.drawClock()
+      this.tools = false
+      this.menu = '更多功能'
+      this.powerText = '--%'
+      this.stateText = '状态未知'
+      this.busy = false
+      this.selectCamera()
+    },
+    async disconnect() {
+      if (!session || this.busy) return
+      this.busy = true
+      try { await session.close(); this.reset() }
+      catch (error) { this.reset(); this.failure('断开失败', error) }
+    },
+    failure(title, error) {
+      this.status = title
+      detail = String((error && error.message) || error)
+      offset = 0
+      this.busy = false
+      this.moreDetail()
+    },
+    update(type, value, snapshot) {
+      if (type === 'duration') {
+        if (!this.checkingPause && clock.calibrate(value, Date.now())) this.drawClock()
+        return
+      }
+      if (type === 'lost') {
+        this.reset()
+        this.status = '连接已断开'
+        pulse('short')
+        return
+      }
+      if (type === 'auth') {
+        detail = ''
+        this.hint = '授权通知 · 请查状态'
+      }
+      if (type === 'battery' && value != null) this.powerText = value + '%'
+      if (type === 'mode') {
+        this.cameraMode = value || ''
+        this.modeLabel = value ? '模式 · ' + value : '拍摄模式'
+        if (this.choosing && !this.busy) this.hint = value ? '当前 · ' + value : '当前模式未知'
+        this.drawClock()
+      }
+      if (type === 'state') {
+        if (!canPause(value)) {
+          clock.pause(false, Date.now())
+          this.paused = false
+          this.checkingPause = false
+          this.pauseLabel = '暂停录像'
+        }
+        const active = recording(value)
+        if (value === 0 || active) this.awaitingStart = false
+        const previous = this.capture
+        this.capture = value == null ? -1 : value
+        this.stateText = captureLabel(value)
+        clock.set(active ? 1 : 0, Date.now(), !!snapshot)
+        if (!active) clearTimeout(calibration)
+        else if (!recording(previous)) this.scheduleClock(1800)
+        if (active && this.choosing) this.backToCamera()
+        if (!snapshot && recording(previous) !== active && (active || value === 0)) {
+          pulse('short')
+          if (!this.busy && !this.tools) {
+            detail = ''
+            this.status = active ? '录像中' : 'Ace Pro'
+            this.hint = '相机状态已同步'
+          }
+        }
+        this.drawClock()
+      }
+      this.brand = this.capture < 0 ? '相机电量  ' + this.powerText : this.powerText + '  ·  ' + (this.paused ? '已暂停' : this.stateText)
+    },
+    async togglePause() {
+      if (!session || this.busy || !this.pauseVisible) return
+      const current = session
+      const target = !this.paused
+      const requestedAt = Date.now()
+      this.busy = true
+      this.checkingPause = true
+      detail = ''
+      this.hint = target ? '正在暂停…' : '正在继续…'
+      try {
+        await current.action('暂停续录')
+        if (current !== session || !this.checkingPause) return
+        clock.pause(target, requestedAt)
+        this.paused = target
+        this.scheduleClock(target ? 600 : 1300)
+        this.pauseLabel = target ? '继续录像' : '暂停录像'
+        this.hint = target ? '已暂停' : '已继续录像'
+        this.brand = this.powerText + '  ·  ' + (target ? '已暂停' : this.stateText)
+        this.drawClock()
+        pulse('short')
+      } catch (error) {
+        if (current === session && this.checkingPause) {
+          this.pauseLabel = '暂停 / 继续'
+          this.hint = '未确认，请查看相机'
+          console.info('Pause: ' + String(error))
+        }
+      } finally {
+        if (session === current) {
+          this.checkingPause = false
+          this.busy = false
+        }
+      }
+    },
+    auxiliary() {
+      if (!this.showAux) return
+      if (this.awaitingStart || this.paused) return this.query()
+      return this.run(recording(this.capture) ? '精彩标记' : '拍照')
+    },
+    video() {
+      if (!this.showVideo) return
+      return this.run(recording(this.capture) || this.awaitingStart ? '停止录像' : '开始录像')
+    },
+    authorize() { this.run('授权') },
+    power() { this.run('电量') },
+    query() { this.run('状态') },
+    async run(name) {
+      if (this.busy || !session) return
+      const current = session
+      this.busy = true
+      detail = ''
+      this.status = this.shooting ? 'Ace Pro' : name
+      this.hint = '等待相机应答'
+      try {
+        const message = await current.action(name)
+        if (session === current) {
+          if (name === '拍照' || name === '精彩标记') pulse('short')
+          if (name === '开始录像' && !recording(this.capture)) {
+            this.awaitingStart = true
+            this.drawClock()
+          }
+          this.hint = message
+          if (message.length > 16) {
+            detail = message
+            offset = 0
+          }
+        }
+      } catch (error) {
+        if (session === current) {
+          this.failure(name + '未确认', error)
+        }
+      } finally {
+        if (session === current) {
+          this.busy = false
+          if (name === '开始录像' || name === '停止录像') {
+            clearTimeout(verify)
+            const expected = name === '开始录像'
+            verify = setTimeout(() => {
+              if (session === current && !this.hidden && (this.awaitingStart || recording(this.capture) !== expected)) current.syncState()
+            }, 750)
+          }
+          if (detail) { offset = 0; this.moreDetail() }
+        }
+      }
+    },
+    async check() {
+      const token = ++generation
+      detail = ''
+      this.busy = true
+      this.button = '连接中…'
+      this.hint = '请留意相机授权提示'
+      try {
+        const link = await openLink(ble, cameras[index].deviceId, stage => { this.status = stage })
+        if (token !== generation) return link.close()
+        const device = await remote(link, clientId, (type, value, snapshot) => {
+          if (token === generation) this.update(type, value, snapshot)
+        })
+        if (token !== generation) return device.close()
+        session = device
+        this.status = '检查授权'
+        await new Promise(resolve => setTimeout(resolve, 500))
+        if (token !== generation) return
+        const code = await session.check()
+        if (token !== generation) return
+        remember(file, cameras[index]).catch(error => console.info(String(error)))
+        this.status = 'Ace Pro'
+        this.hint = code == null || code === 0 ? '已连接' : '授权码 ' + code + ' · 查看相机'
+      } catch (error) {
+        if (token === generation) this.failure(this.status + '未确认', error)
+      } finally {
+        if (token === generation) {
+          this.busy = false
+          this.online = !!session
+          this.shooting = !!session
+          this.offline = !session
+          this.button = '重新连接'
+          if (session) {
+            this.drawClock()
+            this.sync()
+          }
+        }
+      }
+    },
+    async search() {
+      if (this.busy) return
+      if (cameras.length) return this.check()
+      detail = ''
+      this.busy = true
+      this.button = '扫描中…'
+      this.status = '搜索附近相机'
+      this.hint = '约需 5 秒'
+      try {
+        const devices = await scan(ble, () => new Promise(resolve => {
+          finish = resolve
+          if (this.hidden) resolve()
+          else setTimeout(resolve, 5000)
+        }))
+        cameras = devices
+        index = 0
+        if (devices.length) this.selectCamera()
+        else {
+          this.status = '未发现相机'
+          this.hint = '请检查相机蓝牙状态'
+        }
+      } catch (error) {
+        this.status = '扫描失败'
+        this.hint = String(error).slice(0, 24)
+      } finally {
+        finish = null
+        this.busy = false
+        if (!cameras.length) this.button = '重新扫描'
+      }
+    }
+  }
+</script>
