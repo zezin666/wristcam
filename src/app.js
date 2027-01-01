@@ -1,15 +1,31 @@
+import app from '@system.app'
+
+// Keep the current page selected without preventing the screen from sleeping.
+async function keepPage(enable) {
+  try {
+    if (!app || typeof app.keepForeground !== 'function') {
+      console.info('WristCam: keepForeground unavailable')
+      return
+    }
+    const result = await app.keepForeground({ enable })
+    if (result === false) console.info('WristCam: foreground request declined')
+  } catch (error) {
+    console.error('WristCam: keepForeground ' + String(error))
+  }
+}
+
 export default {
   onCreate() {
     console.info('Application onCreate')
   },
   onShow() {
-    console.info('Application onShow')
+    return keepPage(true)
   },
   onHide() {
-    console.info('Application onHide')
+    // A screen-off transition must not release the foreground request.
   },
   onDestroy() {
-    console.info('Application onDestroy')
+    return keepPage(false)
   },
   onError() {
     console.log('Application onError')

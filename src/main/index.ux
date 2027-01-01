@@ -82,7 +82,7 @@
   }
   export default {
     data: {
-      brand: 'WristCam 0.5.5',
+      brand: 'WristCam 0.6.0',
       cameraMode: '',
       showVideo: false,
       showAux: false,
@@ -130,7 +130,8 @@
         })
       }
       if (this.online && session) {
-        this.update('mode', null)
+        // Repaint immediately from the existing session while BLE refreshes.
+        this.drawClock()
         this.scheduleClock(2000)
         this.sync()
       }
@@ -296,7 +297,7 @@
       this.online = false
       this.offline = true
       clearTimeout(calibration)
-      this.brand = 'WristCam 0.5.5'
+      this.brand = 'WristCam 0.6.0'
       this.paused = false
       this.checkingPause = false
       this.pauseLabel = '暂停录像'

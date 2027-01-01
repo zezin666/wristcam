@@ -2,10 +2,11 @@
   "package": "dev.wristcam.remote",
   "name": "WristCam",
   "icon": "/icon.png",
-  "versionName": "0.5.5",
-  "versionCode": 15,
+  "versionName": "0.6.0",
+  "versionCode": 16,
   "permissions": [
-    {"name": "watch.permission.BLUETOOTH"}
+    {"name": "watch.permission.BLUETOOTH"},
+    {"name": "watch.permission.FOREGROUND_SERVICE"}
   ],
   "features": [],
   "router": {

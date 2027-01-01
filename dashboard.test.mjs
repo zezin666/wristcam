@@ -5,6 +5,35 @@ import { runInNewContext } from 'node:vm'
 import * as dashboard from './src/dashboard.js'
 import { captureLabel, recording, canPause } from './src/protocol.js'
 
+function application(app) {
+  const source = readFileSync(new URL('./src/app.js', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '').replace('export default', 'const lifecycle =')
+  return runInNewContext(source + '\nlifecycle', {app, console})
+}
+
+test('foreground request survives screen off, renews on return and releases on exit', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('./src/manifest.json', import.meta.url)))
+  assert.ok(manifest.permissions.some(p => p.name === 'watch.permission.FOREGROUND_SERVICE'))
+  const requests = []
+  const app = application({keepForeground({enable}) { requests.push(enable) }})
+  await app.onShow()
+  app.onHide()
+  assert.deepEqual(requests, [true])
+  await app.onShow()
+  await app.onDestroy()
+  assert.deepEqual(requests, [true,true,false])
+})
+
+test('unavailable or refused foreground request does not break lifecycle', async () => {
+  for (const service of [{}, {keepForeground() { throw Error('unsupported') }},
+    {async keepForeground() { throw Error('denied') }}]) {
+    const app = application(service)
+    await app.onShow()
+    app.onHide()
+    await app.onDestroy()
+  }
+})
+
 test('repeated pushes do not restart timer, joining mid-recording is labeled', () => {
   const clock = dashboard.recordingClock()
   clock.set(1, 1000, false)
@@ -58,6 +87,30 @@ async function page(t) {
   await connect
   return { view, calls, adapter }
 }
+
+test('wake keeps the mode, recording timer, pause and active session without issuing controls', async t => {
+  const {view,calls} = await page(t)
+  view.update('mode', '普通录像')
+  view.onHide()
+  t.mock.timers.tick(60000)
+  view.onShow()
+  assert.equal(view.showVideo, true)
+  assert.equal(view.unknownMode, false)
+  view.update('state', 1)
+  view.onHide()
+  t.mock.timers.tick(65000)
+  view.onShow()
+  assert.equal(view.duration, '00:01:05')
+  assert.equal(view.videoLabel, '停止录像')
+  await view.togglePause()
+  view.onHide()
+  t.mock.timers.tick(30000)
+  view.onShow()
+  assert.equal(view.duration, '00:01:05')
+  assert.equal(view.pauseLabel, '继续录像')
+  assert.deepEqual(calls, ['A','short','暂停续录','short'])
+  view.onDestroy()
+})
 
 test('camera duration repairs late join and drift without losing pause time', () => {
   const clock = dashboard.recordingClock()
